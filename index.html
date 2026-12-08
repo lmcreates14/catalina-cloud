@@ -60,6 +60,12 @@ li:hover{border-color:var(--or)}
 .empty{text-align:center;color:var(--mute);padding:40px 0}
 #msg{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:.2s}
 #msg.show{opacity:1}
+.stor+.stor{margin-top:-8px}
+.dn{font-weight:700;margin-bottom:2px}
+.pick{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:14px;color:var(--mute);font-size:.92rem}
+.pick label{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--ink);cursor:pointer}
+.pick input{width:auto;padding:0;accent-color:var(--or)}
+.tag{display:inline-block;padding:0 8px;margin-right:6px;border-radius:8px;background:var(--soft);color:var(--or);font-weight:600;font-size:.78rem;border:1px solid var(--line)}
 @media(max-width:760px){
 #login{grid-template-columns:1fr}.hero{padding:28px 20px}.hero h1{font-size:1.8rem}
 #app{grid-template-columns:1fr}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:16px 18px;gap:14px}
@@ -85,15 +91,20 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
 <div id="app" hidden>
   <aside>
     <div class="brand"><svg class="moon" width="34" height="34" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M20 2a18 18 0 0 0 0 36z" fill="currentColor"/></svg><span>Catalina Cloud</span></div>
-    <div class="stor"><b id="usage"></b><div class="meter"><i id="fill"></i></div><small id="count"></small></div>
+    <div class="stor"><div class="dn">Alpha</div><b id="usageA"></b><div class="meter"><i id="fillA"></i></div><small id="countA"></small></div>
+    <div class="stor"><div class="dn">Bravo</div><b id="usageB"></b><div class="meter"><i id="fillB"></i></div><small id="countB"></small></div>
     <button id="out">Odhlásit se</button>
   </aside>
   <main>
     <div id="drop" tabindex="0" role="button" aria-label="Nahrát soubory">
       <strong>Přetáhni soubory sem nebo klikni a nahraj</strong>
-      <p>Soubory se ukládají soukromě do tvého cloudu. Max. 50 MB na soubor.</p>
+      <p>Soubory se ukládají soukromě. Alpha: max. 50 MB na soubor, Bravo: max. 90 MB.</p>
     </div>
     <input type="file" id="picker" multiple hidden>
+    <div class="pick" role="radiogroup" aria-label="Kam nahrávat"><span>Nahrát na:</span>
+      <label><input type="radio" name="disk" value="auto" checked> Automaticky</label>
+      <label><input type="radio" name="disk" value="A"> Alpha</label>
+      <label><input type="radio" name="disk" value="B" id="rB"> Bravo</label></div>
     <div class="tools"><input id="search" type="search" placeholder="Hledat soubory" aria-label="Hledat soubory"></div>
     <ul id="list"></ul>
   </main>
@@ -103,24 +114,36 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 (function(){
-  var URL_="https://kancnbpdzwtepfkfufpd.supabase.co";
-  var KEY="sb_publishable_bmqDUdN7jidommw0M1ujtQ_1X2kaenN";
-  var BUCKET="cloud-files",MAX=50*1024*1024;
-  var sb=supabase.createClient(URL_,KEY);
+  var SB_URL="https://kancnbpdzwtepfkfufpd.supabase.co";
+  var SB_KEY="sb_publishable_bmqDUdN7jidommw0M1ujtQ_1X2kaenN";
+  var BRAVO_URL="https://catalina-bravo.studionorlegendtv.workers.dev"; // adresa Cloudflare Workeru, bez lomítka na konci
+  var BUCKET="cloud-files";
+  var A_TOTAL=1073741824,B_TOTAL=10e9,A_MAX=50*1024*1024,B_MAX=90*1024*1024;
+  var bravoOn=BRAVO_URL.indexOf("http")===0;
+  var sb=supabase.createClient(SB_URL,SB_KEY);
   var $=function(i){return document.getElementById(i)};
   var uid=null,files=[];
 
-  function toast(t){var m=$("msg");m.textContent=t;m.classList.add("show");clearTimeout(toast.t);toast.t=setTimeout(function(){m.classList.remove("show")},2600)}
+  function toast(t){var m=$("msg");m.textContent=t;m.classList.add("show");clearTimeout(toast.t);toast.t=setTimeout(function(){m.classList.remove("show")},2800)}
   function size(b){if(b<1024)return b+" B";var u=["KB","MB","GB"],i=-1;do{b/=1024;i++}while(b>=1024&&i<2);return b.toFixed(b<10?1:0)+" "+u[i]}
   function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
   function safe(n){return n.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^A-Za-z0-9._-]+/g,"_").replace(/^\.+/,"")||"soubor"}
+  function save(blob,name){var a=document.createElement("a"),u=URL.createObjectURL(blob);a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},1000)}
+
+  function bfetch(path,opt){
+    opt=opt||{};
+    return sb.auth.getSession().then(function(r){
+      var t=r.data.session&&r.data.session.access_token;
+      opt.headers=Object.assign({Authorization:"Bearer "+t},opt.headers||{});
+      return fetch(BRAVO_URL+path,opt);
+    });
+  }
 
   function show(user){
     uid=user?user.id:null;
-    $("login").hidden=!!user;$("app").hidden=!user;$("out").hidden=!user;
-    if(user)load();else{files=[];$("list").innerHTML=""}
+    $("login").hidden=!!user;$("app").hidden=!user;
+    if(user){$("rB").disabled=!bravoOn;load()}else{files=[];$("list").innerHTML=""}
   }
-
   $("lf").addEventListener("submit",function(e){
     e.preventDefault();$("err").textContent="";$("go").disabled=true;
     sb.auth.signInWithPassword({email:$("em").value.trim(),password:$("pw").value}).then(function(r){
@@ -132,32 +155,56 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
   $("out").addEventListener("click",function(){sb.auth.signOut().then(function(){show(null)})});
 
   function load(){
-    sb.storage.from(BUCKET).list(uid,{limit:1000,sortBy:{column:"created_at",order:"desc"}}).then(function(r){
-      if(r.error){toast("Soubory se nepodařilo načíst.");return}
-      files=(r.data||[]).filter(function(f){return f.id});
-      render();
+    var pa=sb.storage.from(BUCKET).list(uid,{limit:1000}).then(function(r){
+      if(r.error)throw r.error;
+      return (r.data||[]).filter(function(f){return f.id}).map(function(f){return{name:f.name,size:(f.metadata&&f.metadata.size)||0,date:f.created_at,disk:"A"}});
+    }).catch(function(){toast("Alpha se nepodařilo načíst.");return[]});
+    var pb=!bravoOn?Promise.resolve([]):bfetch("/list").then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+      return d.files.map(function(f){return{name:f.name,size:f.size,date:f.uploaded,disk:"B"}});
+    }).catch(function(){toast("Bravo není dostupné.");return[]});
+    Promise.all([pa,pb]).then(function(r){
+      files=r[0].concat(r[1]).sort(function(a,b){return new Date(b.date)-new Date(a.date)});render();
     });
   }
+  function sum(d){return files.reduce(function(s,f){return f.disk===d?s+f.size:s},0)}
+  function cnt(d){return files.filter(function(f){return f.disk===d}).length}
+
   function render(){
-    var q=$("search").value.trim().toLowerCase(),total=0;
-    files.forEach(function(f){total+=(f.metadata&&f.metadata.size)||0});
-    $("usage").textContent=size(total)+" z 1 GB";$("count").textContent=files.length+" souborů";$("fill").style.width=Math.min(100,total/1073741824*100)+"%";
+    var tA=sum("A"),tB=sum("B");
+    $("usageA").textContent=size(tA)+" z 1 GB";$("countA").textContent=cnt("A")+" souborů";
+    $("fillA").style.width=Math.min(100,tA/A_TOTAL*100)+"%";
+    $("usageB").textContent=bravoOn?size(tB)+" z 10 GB":"Nepřipojeno";
+    $("countB").textContent=bravoOn?cnt("B")+" souborů":"";
+    $("fillB").style.width=bravoOn?Math.min(100,tB/B_TOTAL*100)+"%":"0";
+    var q=$("search").value.trim().toLowerCase();
     var v=files.filter(function(f){return f.name.toLowerCase().indexOf(q)>-1});
     if(!v.length){$("list").innerHTML='<div class="empty">'+(q?"Nic nenalezeno.":"Zatím žádné soubory. Nahraj první.")+"</div>";return}
     $("list").innerHTML=v.map(function(f){
       var ext=f.name.indexOf(".")>0?f.name.split(".").pop().slice(0,4).toUpperCase():"FILE";
-      return '<li data-n="'+esc(f.name)+'"><div class="ext">'+esc(ext)+'</div><div class="info"><div class="name" title="'+esc(f.name)+'">'+esc(f.name)+'</div><div class="meta">'+size((f.metadata&&f.metadata.size)||0)+" · "+new Date(f.created_at).toLocaleString("cs-CZ")+'</div></div><div class="acts"><button class="primary" data-a="dl">Stáhnout</button><button class="danger" data-a="rm">Smazat</button></div></li>';
+      return '<li data-n="'+esc(f.name)+'" data-d="'+f.disk+'"><div class="ext">'+esc(ext)+'</div><div class="info"><div class="name" title="'+esc(f.name)+'">'+esc(f.name)+'</div><div class="meta"><span class="tag">'+(f.disk==="A"?"Alpha":"Bravo")+'</span>'+size(f.size)+" · "+new Date(f.date).toLocaleString("cs-CZ")+'</div></div><div class="acts"><button class="primary" data-a="dl">Stáhnout</button><button class="danger" data-a="rm">Smazat</button></div></li>';
     }).join("");
   }
 
+  function pickDisk(f){
+    var v=document.querySelector('input[name=disk]:checked').value;
+    if(v==="A"||v==="B")return v;
+    if(f.size<=A_MAX&&f.size<=A_TOTAL-sum("A"))return"A";
+    return bravoOn?"B":"A";
+  }
   function upload(f){
-    if(f.size>MAX){toast(f.name+" je větší než 50 MB.");return Promise.resolve()}
-    var n=safe(f.name);
-    function put(name){return sb.storage.from(BUCKET).upload(uid+"/"+name,f,{upsert:false,contentType:f.type||"application/octet-stream"})}
-    return put(n).then(function(r){
-      if(r.error&&/exist|duplicate/i.test(r.error.message)){return put(Date.now()+"_"+n)}
-      return r;
-    }).then(function(r){if(r.error)toast("Nahrání selhalo: "+f.name)});
+    var d=pickDisk(f),n=safe(f.name);
+    if(d==="B"&&!bravoOn){toast("Bravo ještě není připojeno.");return Promise.resolve()}
+    if(d==="A"&&f.size>A_MAX){toast(f.name+": na Alpha max. 50 MB. Zvol Bravo.");return Promise.resolve()}
+    if(d==="B"&&f.size>B_MAX){toast(f.name+": na Bravo max. 90 MB.");return Promise.resolve()}
+    if(d==="A"){
+      var put=function(name){return sb.storage.from(BUCKET).upload(uid+"/"+name,f,{upsert:false,contentType:f.type||"application/octet-stream"})};
+      return put(n).then(function(r){if(r.error&&/exist|duplicate/i.test(r.error.message))return put(Date.now()+"_"+n);return r})
+        .then(function(r){if(r.error)toast("Nahrání na Alpha selhalo: "+f.name)});
+    }
+    if(files.some(function(x){return x.disk==="B"&&x.name===n}))n=Date.now()+"_"+n;
+    return bfetch("/file/"+encodeURIComponent(n),{method:"PUT",body:f,headers:{"Content-Type":f.type||"application/octet-stream"}}).then(function(r){
+      if(!r.ok)toast(r.status===413?"Bravo je plné nebo je soubor moc velký.":"Nahrání na Bravo selhalo: "+f.name);
+    }).catch(function(){toast("Nahrání na Bravo selhalo: "+f.name)});
   }
   function addFiles(fl){
     var a=Array.prototype.slice.call(fl);if(!a.length)return;
@@ -176,19 +223,17 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
 
   $("list").addEventListener("click",function(e){
     var b=e.target.closest("button");if(!b)return;
-    var n=b.closest("li").dataset.n,path=uid+"/"+n;
+    var li=b.closest("li"),n=li.dataset.n,d=li.dataset.d;
     if(b.dataset.a==="dl"){
       b.disabled=true;
-      sb.storage.from(BUCKET).download(path).then(function(r){
-        b.disabled=false;
-        if(r.error){toast("Stažení selhalo.");return}
-        var a=document.createElement("a"),u=URL.createObjectURL(r.data);
-        a.href=u;a.download=n;document.body.appendChild(a);a.click();a.remove();
-        setTimeout(function(){URL.revokeObjectURL(u)},1000);
-      });
+      var p=d==="A"?sb.storage.from(BUCKET).download(uid+"/"+n).then(function(r){if(r.error)throw 0;return r.data})
+                  :bfetch("/file/"+encodeURIComponent(n)).then(function(r){if(!r.ok)throw 0;return r.blob()});
+      p.then(function(bl){save(bl,n)}).catch(function(){toast("Stažení selhalo.")}).then(function(){b.disabled=false});
     }else if(b.dataset.a==="rm"){
-      if(b.dataset.sure){sb.storage.from(BUCKET).remove([path]).then(function(r){toast(r.error?"Smazání selhalo.":"Soubor smazán");load()})}
-      else{b.dataset.sure=1;b.textContent="Potvrdit smazání";setTimeout(function(){b.textContent="Smazat";delete b.dataset.sure},3000)}
+      if(!b.dataset.sure){b.dataset.sure=1;b.textContent="Potvrdit smazání";setTimeout(function(){b.textContent="Smazat";delete b.dataset.sure},3000);return}
+      var q=d==="A"?sb.storage.from(BUCKET).remove([uid+"/"+n]).then(function(r){return!r.error})
+                  :bfetch("/file/"+encodeURIComponent(n),{method:"DELETE"}).then(function(r){return r.ok});
+      q.then(function(ok){toast(ok?"Soubor smazán":"Smazání selhalo.");load()});
     }
   });
 
