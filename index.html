@@ -113,6 +113,15 @@ li:hover{transform:translateY(-2px);box-shadow:var(--sh);border-color:var(--or)}
 .empty{text-align:center;color:var(--mute);padding:40px 0}
 #msg{position:fixed;bottom:18px;left:50%;transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:14px;opacity:0;pointer-events:none;transition:.35s cubic-bezier(.2,1.4,.4,1);z-index:60}
 #msg.show{opacity:1;transform:translate(-50%,0)}
+.ups{margin-top:16px;display:grid;gap:8px}
+.upr{padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);animation:rise .4s both;transition:opacity .6s}
+.upt{display:flex;justify-content:space-between;gap:12px;font-size:.88rem}
+.upn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ups2{color:var(--mute);white-space:nowrap}
+.upb{height:6px;border-radius:6px;background:var(--soft);margin-top:8px;overflow:hidden}
+.upb i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--or),var(--or2));border-radius:6px;transition:width .2s}
+.upr.ok .ups2{color:#16a34a}.upr.ok .upb i{background:#16a34a}
+.upr.bad{border-color:#d92d20;cursor:pointer}.upr.bad .ups2{color:#d92d20}.upr.bad .upb i{background:#d92d20}
 @media(max-width:760px){
 #login{grid-template-columns:1fr}.hero{padding:28px 20px}.hero h1{font-size:1.9rem}.logo{width:200px;height:200px}.orbit{width:190px;height:190px}.halo{width:300px;height:300px}
 #app{grid-template-columns:1fr}aside{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:16px 18px;gap:12px}
@@ -160,13 +169,14 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
     <div id="drop" class="glow" tabindex="0" role="button" aria-label="Nahrát soubory">
       <span class="upi"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
       <strong>Přetáhni soubory sem nebo klikni a nahraj</strong>
-      <p>Soubory se ukládají soukromě. Alpha: max. 50 MB na soubor, Bravo: max. 90 MB.</p>
+      <p>Soubory se ukládají soukromě. Alpha: max. 50 MB na soubor, Bravo: až 2 GB.</p>
     </div>
     <input type="file" id="picker" multiple hidden>
     <div class="pick" role="radiogroup" aria-label="Kam nahrávat"><span>Nahrát na</span>
       <label><input type="radio" name="disk" value="auto" checked> Automaticky</label>
       <label><input type="radio" name="disk" value="A"> Alpha</label>
       <label><input type="radio" name="disk" value="B" id="rB"> Bravo</label></div>
+    <div id="ups" class="ups" hidden></div>
     <div class="tools"><input id="search" type="search" placeholder="Hledat soubory" aria-label="Hledat soubory"></div>
     <ul id="list"></ul>
   </main>
@@ -181,7 +191,7 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
   var SB_KEY="sb_publishable_bmqDUdN7jidommw0M1ujtQ_1X2kaenN";
   var BRAVO_URL="https://catalina-bravo.studionorlegendtv.workers.dev"; // adresa Cloudflare Workeru, bez lomítka na konci
   var BUCKET="cloud-files";
-  var A_TOTAL=1073741824,B_TOTAL=10e9,A_MAX=50*1024*1024,B_MAX=90*1024*1024;
+  var A_TOTAL=1073741824,B_TOTAL=10e9,A_MAX=50*1024*1024,B_MAX=2*1024*1024*1024;
   var bravoOn=BRAVO_URL.indexOf("http")===0;
   var sb=supabase.createClient(SB_URL,SB_KEY);
   var $=function(i){return document.getElementById(i)};
@@ -254,25 +264,91 @@ li{flex-wrap:wrap}.acts{width:100%;justify-content:flex-end}}
     if(f.size<=A_MAX&&f.size<=A_TOTAL-sum("A"))return"A";
     return bravoOn?"B":"A";
   }
-  function upload(f){
-    var d=pickDisk(f),n=safe(f.name);
-    if(d==="B"&&!bravoOn){toast("Bravo ještě není připojeno.");return Promise.resolve()}
-    if(d==="A"&&f.size>A_MAX){toast(f.name+": na Alpha max. 50 MB. Zvol Bravo.");return Promise.resolve()}
-    if(d==="B"&&f.size>B_MAX){toast(f.name+": na Bravo max. 90 MB.");return Promise.resolve()}
-    if(d==="A"){
-      var put=function(name){return sb.storage.from(BUCKET).upload(uid+"/"+name,f,{upsert:false,contentType:f.type||"application/octet-stream"})};
-      return put(n).then(function(r){if(r.error&&/exist|duplicate/i.test(r.error.message))return put(Date.now()+"_"+n);return r})
-        .then(function(r){if(r.error)toast("Nahrání na Alpha selhalo: "+f.name)});
+  function xhr(method,url,headers,body,onp){
+    return new Promise(function(res,rej){
+      var x=new XMLHttpRequest();x.open(method,url);
+      Object.keys(headers||{}).forEach(function(k){x.setRequestHeader(k,headers[k])});
+      if(onp&&x.upload)x.upload.onprogress=function(e){if(e.lengthComputable)onp(e.loaded)};
+      x.onload=function(){res({status:x.status,text:x.responseText})};
+      x.onerror=function(){rej(new Error("net"))};
+      x.send(body||null);
+    });
+  }
+  function tk(){return sb.auth.getSession().then(function(r){return r.data.session.access_token})}
+  function H(){return tk().then(function(t){return{Authorization:"Bearer "+t}})}
+  function chk(r){if(r.status===413)throw new Error("full");if(r.status<200||r.status>=300)throw new Error("fail");return r}
+
+  function track(f,d){
+    var el=document.createElement("div");el.className="upr";
+    el.innerHTML='<div class="upt"><span class="upn"></span><span class="ups2">Čeká na řadu</span></div><div class="upb"><i></i></div>';
+    el.querySelector(".upn").textContent=f.name+" · "+(d==="A"?"Alpha":"Bravo");
+    var st=el.querySelector(".ups2"),bar=el.querySelector("i"),t0=0;
+    $("ups").appendChild(el);$("ups").hidden=false;
+    function gone(){el.style.opacity=0;setTimeout(function(){el.remove();if(!$("ups").children.length)$("ups").hidden=true},600)}
+    return{
+      set:function(p){
+        if(!t0)t0=Date.now();p=Math.min(1,p);bar.style.width=(p*100)+"%";
+        var sp=p*f.size/Math.max(.5,(Date.now()-t0)/1000);
+        st.textContent=Math.round(p*100)+" % · "+size(p*f.size)+" z "+size(f.size)+" · "+size(sp)+"/s";
+      },
+      ok:function(){bar.style.width="100%";el.classList.add("ok");st.textContent="Hotovo";setTimeout(gone,4000)},
+      fail:function(m){el.classList.add("bad");st.textContent=m+" (klikni pro skrytí)";el.onclick=gone}
+    };
+  }
+
+  function upA(f,n,ui){
+    return tk().then(function(t){
+      function put(name){
+        return xhr("POST",SB_URL+"/storage/v1/object/"+BUCKET+"/"+uid+"/"+encodeURIComponent(name),
+          {Authorization:"Bearer "+t,apikey:SB_KEY,"Content-Type":f.type||"application/octet-stream","x-upsert":"false"},f,
+          function(l){ui.set(l/f.size)});
+      }
+      return put(n).then(function(r){
+        if(r.status===409||/exist|duplicate/i.test(r.text))return put(Date.now()+"_"+n);
+        return r;
+      }).then(chk);
+    });
+  }
+  var CH=32*1024*1024;
+  function upB(f,n,ui){
+    var q="name="+encodeURIComponent(n),ty=f.type||"application/octet-stream";
+    if(f.size<=CH){
+      return H().then(function(h){h["Content-Type"]=ty;return xhr("PUT",BRAVO_URL+"/file/"+encodeURIComponent(n),h,f,function(l){ui.set(l/f.size)})}).then(chk);
     }
-    if(files.some(function(x){return x.disk==="B"&&x.name===n}))n=Date.now()+"_"+n;
-    return bfetch("/file/"+encodeURIComponent(n),{method:"PUT",body:f,headers:{"Content-Type":f.type||"application/octet-stream"}}).then(function(r){
-      if(!r.ok)toast(r.status===413?"Bravo je plné nebo je soubor moc velký.":"Nahrání na Bravo selhalo: "+f.name);
-    }).catch(function(){toast("Nahrání na Bravo selhalo: "+f.name)});
+    var id,parts=[],total=Math.ceil(f.size/CH);
+    return H().then(function(h){return xhr("POST",BRAVO_URL+"/mp/start?"+q+"&size="+f.size+"&type="+encodeURIComponent(ty),h)}).then(function(r){
+      chk(r);id=JSON.parse(r.text).uploadId;
+      var p=Promise.resolve();
+      for(var i=0;i<total;i++)(function(i){p=p.then(function(){
+        var blob=f.slice(i*CH,Math.min(f.size,(i+1)*CH)),done=i*CH;
+        return H().then(function(h){return xhr("PUT",BRAVO_URL+"/mp/part?"+q+"&id="+encodeURIComponent(id)+"&n="+(i+1),h,blob,function(l){ui.set((done+l)/f.size)})})
+          .then(function(r){chk(r);parts.push(JSON.parse(r.text))});
+      })})(i);
+      return p;
+    }).then(function(){
+      return H().then(function(h){h["Content-Type"]="application/json";return xhr("POST",BRAVO_URL+"/mp/done?"+q+"&id="+encodeURIComponent(id),h,JSON.stringify(parts))});
+    }).then(chk).catch(function(e){
+      if(id)H().then(function(h){xhr("DELETE",BRAVO_URL+"/mp/abort?"+q+"&id="+encodeURIComponent(id),h)});
+      throw e;
+    });
+  }
+
+  function one(j){
+    var f=j.f,d=j.d,ui=j.ui,n=safe(f.name);
+    if(d==="B"&&!bravoOn){ui.fail("Bravo není připojeno");return Promise.resolve()}
+    if(d==="A"&&f.size>A_MAX){ui.fail("Na Alpha je max. 50 MB, zvol Bravo");return Promise.resolve()}
+    if(d==="B"&&f.size>B_MAX){ui.fail("Na Bravo je max. 2 GB");return Promise.resolve()}
+    if(d==="B"&&files.some(function(x){return x.disk==="B"&&x.name===n}))n=Date.now()+"_"+n;
+    ui.set(0);
+    return (d==="A"?upA(f,n,ui):upB(f,n,ui)).then(function(){ui.ok()})
+      .catch(function(e){ui.fail(e.message==="full"?"Bravo je plné":"Nahrání selhalo")});
   }
   function addFiles(fl){
     var a=Array.prototype.slice.call(fl);if(!a.length)return;
-    toast("Nahrávám...");$("bar").classList.add("on");var n0=files.length;
-    a.reduce(function(p,f){return p.then(function(){return upload(f)})},Promise.resolve()).then(function(){$("bar").classList.remove("on");toast("Hotovo");return load()}).then(function(){if(files.length>n0)burst()});
+    $("bar").classList.add("on");var n0=files.length;
+    a.map(function(f){var d=pickDisk(f);return{f:f,d:d,ui:track(f,d)}})
+     .reduce(function(p,j){return p.then(function(){return one(j)})},Promise.resolve())
+     .then(function(){$("bar").classList.remove("on");return load()}).then(function(){if(files.length>n0)burst()});
   }
 
   var drop=$("drop"),picker=$("picker");
